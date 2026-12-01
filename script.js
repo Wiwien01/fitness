@@ -110,6 +110,265 @@ window.FitCalc = (() => {
   return { compute, autoActivity, ACTIVITY, GOALS };
 })();
 
+// ==========================================
+// KÖZÖS SEGÉDFÜGGVÉNYEK (kalória-streak, edzéselőzmények, csoport-tároló, toast, konfetti)
+// Az edzéslejátszó (workout-player.js) és az oldalak is ezt használják.
+// ==========================================
+window.FitShared = (() => {
+  const pad = (n) => String(n).padStart(2, '0');
+  const toISO = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  const fromISO = (iso) => { const [y, m, d] = iso.split('-').map(Number); return new Date(y, m - 1, d); };
+  const todayISO = () => toISO(new Date());
+  const addDays = (iso, n) => { const d = fromISO(iso); d.setDate(d.getDate() + n); return toISO(d); };
+  const weekStart = (iso = todayISO()) => { const d = fromISO(iso); d.setDate(d.getDate() - ((d.getDay() + 6) % 7)); return toISO(d); };
+  const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const read = (key, fallback) => {
+    try { const v = JSON.parse(localStorage.getItem(key)); return v === null || v === undefined ? fallback : v; }
+    catch (e) { return fallback; }
+  };
+  const write = (key, val) => localStorage.setItem(key, JSON.stringify(val));
+  const currentUser = () => read('currentUser', null);
+
+  const reducedMotion = () => !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+
+  // ---------- Toast ----------
+  const toast = (msg) => {
+    let el = document.getElementById('fpToast');
+    if (!el) {
+      el = document.createElement('div');
+      el.id = 'fpToast';
+      el.className = 'fp-toast';
+      el.setAttribute('role', 'status');
+      document.body.appendChild(el);
+    }
+    el.textContent = msg;
+    el.classList.add('show');
+    clearTimeout(el._t);
+    el._t = setTimeout(() => el.classList.remove('show'), 2800);
+  };
+
+  // ---------- Konfetti ----------
+  const confetti = (count = 70) => {
+    if (reducedMotion()) return;
+    const wrap = document.createElement('div');
+    wrap.className = 'fp-confetti';
+    wrap.setAttribute('aria-hidden', 'true');
+    const colors = ['#22c55e', '#86efac', '#facc15', '#38bdf8', '#f472b6', '#fb923c'];
+    for (let i = 0; i < count; i++) {
+      const s = document.createElement('span');
+      s.style.setProperty('--x', (Math.random() * 100) + 'vw');
+      s.style.setProperty('--dx', (Math.random() * 200 - 100) + 'px');
+      s.style.setProperty('--r', (Math.random() * 720 - 360) + 'deg');
+      s.style.setProperty('--d', (Math.random() * 0.6) + 's');
+      s.style.setProperty('--t', (2 + Math.random() * 1.5) + 's');
+      s.style.width = (6 + Math.random() * 6) + 'px';
+      s.style.height = (8 + Math.random() * 8) + 'px';
+      s.style.background = colors[i % colors.length];
+      wrap.appendChild(s);
+    }
+    document.body.appendChild(wrap);
+    setTimeout(() => wrap.remove(), 4200);
+  };
+
+  // ---------- Kalória-streak ----------
+  // Egy nap akkor számít, ha legalább egy étel rögzítve van rá.
+  const MILESTONES = [3, 7, 14, 30, 60, 100];
+  const foodDays = (email) => new Set(read(`calories_${email}`, []).map(f => f.date).filter(Boolean));
+  const calcStreak = (daySet, today = todayISO()) => {
+    const loggedToday = daySet.has(today);
+    let cur = 0;
+    let cursor = loggedToday ? today : addDays(today, -1);
+    while (daySet.has(cursor)) { cur++; cursor = addDays(cursor, -1); }
+    let best = 0, run = 0, prev = null;
+    [...daySet].sort().forEach(d => {
+      run = (prev && addDays(prev, 1) === d) ? run + 1 : 1;
+      if (run > best) best = run;
+      prev = d;
+    });
+    return { current: cur, best, loggedToday, atRisk: !loggedToday && cur > 0, total: daySet.size };
+  };
+
+  // ---------- Edzéselőzmények ----------
+  const isRestDay = (entry) => !entry || /pihenő|^séta/i.test(String(entry.name || ''));
+  const workoutHistory = (email) => read(`workoutHistory_${email}`, []);
+  const workoutDay = (item) => {
+    const d = item && (item.date || item.completedAt);
+    if (!d) return null;
+    if (/^\d{4}-\d{2}-\d{2}$/.test(d)) return d;
+    const dt = new Date(d);
+    return isNaN(dt) ? null : toISO(dt);
+  };
+  const weekWorkoutCount = (email) => {
+    const ws = weekStart();
+    return workoutHistory(email).filter(w => { const d = workoutDay(w); return d && d >= ws; }).length;
+  };
+  const publicProfile = (email) => {
+    const s = read(`profileSettings_${email}`, {});
+    return s.publicProfile !== false;
+  };
+
+  // ---------- Csoport-tároló ----------
+  // A csoportok egy közös kulcs alatt (fp_groups) élnek, így ugyanazon a böngészőn belül
+  // több fiók is ugyanabba a csoportba léphet (meghívókóddal), és látja egymás eredményeit.
+  // Szerver nélkül ennél tovább nem lehet megosztani – az adatmodell viszont készen áll egy backendre.
+  const GROUPS_KEY = 'fp_groups';
+  const PUBLIC_GROUPS = [
+    { id: 'pub_sulyemelok', code: 'SULY24', name: 'Súlyemelők Klubja', planId: '1', desc: 'Közös Push - Pull - Leg edzések.',
+      demo: ['Kiss Bence', 'Nagy Réka', 'Tóth Márk', 'Szabó Lilla', 'Horváth Dániel', 'Farkas Anna', 'Kovács Gergő'],
+      chat: [['Kiss Bence', 'Sziasztok! Ma Push nap, ki jön? 💪'], ['Szabó Lilla', 'Én már túl vagyok rajta, fekvenyomásban új csúcs 🔥']] },
+    { id: 'pub_reggeli', code: 'REGG24', name: 'Reggeli Harcosok', planId: '5', desc: 'Korai kelők közös Full Body edzése.',
+      demo: ['Varga Zsófi', 'Molnár Péter', 'Balogh Eszter', 'Papp Levente'],
+      chat: [['Molnár Péter', 'Reggel 6-kor a teremben, aki bírja 😄']] }
+  ];
+  const slug = (s) => String(s).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '-');
+  const makeCode = () => {
+    const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    let s = '';
+    for (let i = 0; i < 6; i++) s += chars[Math.floor(Math.random() * chars.length)];
+    return s;
+  };
+  const newGroupId = () => 'g_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
+  const allGroups = () => read(GROUPS_KEY, {});
+  const saveAllGroups = (g) => write(GROUPS_KEY, g);
+  const saveGroup = (g) => {
+    const a = allGroups(); a[g.id] = g; saveAllGroups(a);
+    if (window.FitSync) window.FitSync.queueGroup(g.id);      // szerveres módban a háttérben feltöltjük
+  };
+  const setUserGroup = (email, id) => write(`userGroup_${email}`, { groupId: id });
+  const clearUserGroup = (email) => localStorage.removeItem(`userGroup_${email}`);
+
+  const ensurePublic = (pub, groups) => {
+    if (!groups[pub.id]) {
+      const base = Date.now() - 86400000 * 3;
+      groups[pub.id] = {
+        id: pub.id, code: pub.code, public: true, name: pub.name, desc: pub.desc, planId: pub.planId,
+        createdAt: new Date(base).toISOString(), weeklyGoal: null, cheers: [],
+        members: pub.demo.map(n => ({ name: n, email: 'demo:' + slug(n), role: 'member', demo: true })),
+        messages: pub.chat.map(([author, text], i) => ({ author, email: 'demo:' + slug(author), text, ts: new Date(base + i * 3600000).toISOString() }))
+      };
+    }
+    return groups[pub.id];
+  };
+
+  const groupForUser = (email) => {
+    const raw = read(`userGroup_${email}`, null);
+    if (!raw) return null;
+    const groups = allGroups();
+    if (raw.groupId) {
+      const g = groups[raw.groupId];
+      if (g) {
+        // Eltávolított tag már nem látja a csoportot (a saját létrehozás/csatlakozás előtt a tagság biztosan megvan)
+        if (Array.isArray(g.members) && g.members.length && !g.members.some(m => m.email === email)) { clearUserGroup(email); return null; }
+        return g;
+      }
+      clearUserGroup(email);
+      return null;
+    }
+    // Régi (csak a saját böngészőben tárolt) csoport átemelése a közös tárolóba
+    if (raw.members) {
+      const pub = PUBLIC_GROUPS.find(p => p.name === raw.name);
+      let g;
+      if (pub) {
+        g = ensurePublic(pub, groups);
+        if (!g.members.some(m => m.email === email)) {
+          const me = raw.members.find(m => m.email === email) || { name: email, email };
+          g.members.push({ name: me.name, email, role: 'member', joinedAt: new Date().toISOString() });
+        }
+      } else {
+        g = { id: newGroupId(), code: makeCode(), createdAt: new Date().toISOString(), weeklyGoal: null, cheers: [],
+          name: raw.name, desc: raw.desc || '', planId: raw.planId, members: raw.members, messages: raw.messages || [] };
+        groups[g.id] = g;
+      }
+      saveAllGroups(groups);
+      setUserGroup(email, g.id);
+      return g;
+    }
+    return null;
+  };
+
+  const postGroupSystem = (email, text, kind = 'info', extra = {}) => {
+    const g = groupForUser(email);
+    if (!g) return;
+    const u = read('currentUser', null);
+    g.messages = g.messages || [];
+    g.messages.push(Object.assign({ system: true, kind, author: 'Rendszer', actor: email, actorName: u && u.email === email ? u.name : '', text, ts: new Date().toISOString() }, extra));
+    saveGroup(g);
+  };
+
+  // ---------- Csoport: saját összesítő és „most edz” jelzés ----------
+  // A többi tag eszközén nem látszanak a saját LocalStorage-adataim, ezért a csoport dokumentumba
+  // egy kis összesítőt (edzések, naplózott napok) teszek – csak ha a profilom nyilvános.
+  let summaryTimer = null;
+  const buildSummary = (email) => {
+    const cutoff = addDays(todayISO(), -60);
+    const kcal = {};
+    const kcutoff = addDays(todayISO(), -14);
+    read(`calories_${email}`, []).forEach(f => { if (f.date && f.date >= kcutoff) kcal[f.date] = (kcal[f.date] || 0) + (Number(f.calories) || 0); });
+    const shareCal = (read(`profileSettings_${email}`, {}) || {}).shareCalories !== false;
+    return {
+      updatedAt: new Date().toISOString(),
+      public: publicProfile(email),
+      workouts: workoutHistory(email).map(w => ({ id: w.id, date: workoutDay(w), ts: w.date, name: w.name, sets: Number(w.sets) || 0, minutes: Math.round((Number(w.durationSec) || 0) / 60) }))
+        .filter(w => w.date && w.date >= cutoff),
+      foodDays: [...foodDays(email)].filter(d => d >= cutoff),
+      kcal: shareCal ? kcal : null,
+      kcalTarget: shareCal ? (Number(localStorage.getItem(`calorieTarget_${email}`)) || 2100) : null
+    };
+  };
+  const publishSummary = (email) => {
+    const g = groupForUser(email);
+    if (!g) return;
+    const next = buildSummary(email);
+    const prev = (g.summaries || {})[email];
+    const sig = (x) => x ? JSON.stringify([x.public, x.workouts, x.foodDays, x.kcal, x.kcalTarget]) : '';
+    if (prev && sig(prev) === sig(next)) return;
+    g.summaries = Object.assign({}, g.summaries, { [email]: next });
+    saveGroup(g);
+  };
+  const publishSummaryLater = (email) => { clearTimeout(summaryTimer); summaryTimer = setTimeout(() => publishSummary(email), 600); };
+
+  // „Most edz” jelzés: a csoporttársak látják, ki van éppen edzésen és hol tart
+  const setLive = (email, info) => {
+    const g = groupForUser(email);
+    if (!g) return false;
+    const u = read('currentUser', null);
+    g.live = Object.assign({}, g.live);
+    g.live[email] = info
+      ? Object.assign({ name: u ? u.name : email, startedAt: new Date().toISOString() }, (g.live[email] && !g.live[email].ended) ? { startedAt: g.live[email].startedAt } : {}, info, { updatedAt: new Date().toISOString() })
+      : { name: u ? u.name : email, ended: true, updatedAt: new Date().toISOString() };
+    saveGroup(g);
+    return true;
+  };
+
+  // ---------- Edzés mentése ----------
+  const addWorkout = (email, rec, userName) => {
+    const list = workoutHistory(email);
+    list.push(rec);
+    write(`workoutHistory_${email}`, list);
+    if (userName && publicProfile(email)) {
+      postGroupSystem(email, `${rec.name} · ${rec.sets} sorozat, ${Math.max(1, Math.round(rec.durationSec / 60))} perc`, 'finish');
+    }
+    setLive(email, null);
+    publishSummary(email);
+  };
+
+  return {
+    pad, toISO, fromISO, todayISO, addDays, weekStart, esc, read, write, currentUser, reducedMotion,
+    toast, confetti, MILESTONES, foodDays, calcStreak,
+    isRestDay, workoutHistory, workoutDay, weekWorkoutCount, publicProfile, addWorkout,
+    PUBLIC_GROUPS, slug, makeCode, newGroupId, allGroups, saveAllGroups, saveGroup,
+    setUserGroup, clearUserGroup, ensurePublic, groupForUser, postGroupSystem,
+    publishSummary, publishSummaryLater, setLive, buildSummary, getAllPlans: null
+  };
+})();
+
+// Bármilyen helyi változásnál (kalória, edzés, profil-láthatóság) frissítjük a csoportnak szánt összesítőt
+window.addEventListener('fp:local-change', (e) => {
+  const k = (e.detail && e.detail.key) || '';
+  const u = window.FitShared && window.FitShared.currentUser();
+  if (u && (k === `calories_${u.email}` || k === `calorieTarget_${u.email}` || k === `workoutHistory_${u.email}` || k === `profileSettings_${u.email}`)) window.FitShared.publishSummaryLater(u.email);
+});
+
 document.addEventListener('DOMContentLoaded', () => {
   if (window.lucide) {
     lucide.createIcons();
@@ -138,8 +397,9 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   document.querySelectorAll('.logout-btn').forEach(btn => {
-    btn.addEventListener('click', (e) => {
+    btn.addEventListener('click', async (e) => {
       e.preventDefault();
+      if (window.FitSync) { try { await window.FitSync.logout(); } catch (err) { /* nem akadályozhatja a kilépést */ } }
       localStorage.removeItem('currentUser');
       window.location.href = 'login.html';
     });
@@ -168,11 +428,24 @@ document.addEventListener('DOMContentLoaded', () => {
       loginForm.classList.remove('active');
     });
 
-    registerForm.addEventListener('submit', (e) => {
+    registerForm.addEventListener('submit', async (e) => {
       e.preventDefault();
       const name = document.getElementById('reg-name').value.trim();
       const email = document.getElementById('reg-email').value.trim().toLowerCase();
       const password = document.getElementById('reg-password').value;
+
+      // Szerveres mód: a fiók az adatbázisba kerül (a jelszó hash-elve, nem marad a böngészőben)
+      const sync = window.FitSync;
+      if (sync && await sync.available()) {
+        const btn = registerForm.querySelector('button[type="submit"]');
+        if (btn) btn.disabled = true;
+        const r = await sync.register(name, email, password);
+        if (!r.ok) { if (btn) btn.disabled = false; alert(r.error || 'A regisztráció nem sikerült.'); return; }
+        await sync.bootstrap();
+        alert('Sikeres regisztráció!');
+        window.location.href = 'index.html';
+        return;
+      }
 
       const users = JSON.parse(localStorage.getItem('users')) || [];
       if (users.some(u => u.email === email)) {
@@ -189,10 +462,26 @@ document.addEventListener('DOMContentLoaded', () => {
       window.location.href = 'index.html';
     });
 
-    loginForm.addEventListener('submit', (e) => {
+    loginForm.addEventListener('submit', async (e) => {
       e.preventDefault();
       const email = document.getElementById('login-email').value.trim().toLowerCase();
       const password = document.getElementById('login-password').value;
+
+      const sync = window.FitSync;
+      if (sync && await sync.available()) {
+        const btn = loginForm.querySelector('button[type="submit"]');
+        if (btn) btn.disabled = true;
+        let r = await sync.login(email, password);
+        if (!r.ok && r.status === 401) {
+          // Régi, csak helyben létrehozott fiók: automatikusan átemeljük a szerverre (az adatai is feltöltődnek)
+          const local = (JSON.parse(localStorage.getItem('users')) || []).find(u => u.email === email && u.password === password);
+          if (local) r = await sync.register(local.name, email, password);
+        }
+        if (!r.ok) { if (btn) btn.disabled = false; alert(r.error || 'Helytelen e-mail cím vagy jelszó!'); return; }
+        await sync.bootstrap();
+        window.location.href = 'index.html';
+        return;
+      }
 
       const users = JSON.parse(localStorage.getItem('users')) || [];
       const user = users.find(u => u.email === email && u.password === password);
@@ -432,14 +721,83 @@ document.addEventListener('DOMContentLoaded', () => {
         : 'Még nincs adat az elmúlt 7 napból.';
     };
 
-    const renderAll = () => { renderFoods(); renderWater(); renderWeek(); };
+    // ---------- Streak (egymást követő napok étkezésnaplóval) ----------
+    const FS = window.FitShared;
+    const getStreak = () => FS.calcStreak(new Set(getAllFoods().map(f => f.date).filter(Boolean)));
+
+    const renderStreak = () => {
+      const card = $('streakCard');
+      if (!card) return;
+      const st = getStreak();
+      const logged = new Set(getAllFoods().map(f => f.date));
+
+      $('streakCount').textContent = st.current;
+      $('streakBest').textContent = st.best;
+      card.classList.toggle('is-active', st.current > 0 && st.loggedToday);
+      card.classList.toggle('at-risk', st.atRisk);
+      card.classList.toggle('is-cold', st.current === 0);
+
+      let msg;
+      if (st.loggedToday) msg = st.current >= 2 ? `Szuper! ${st.current} napja egyfolytában naplózol – ma is megvan.` : 'Mai étkezés rögzítve – a streaked elindult!';
+      else if (st.atRisk) msg = `Rögzíts ma legalább egy étkezést, hogy ne szakadjon meg a ${st.current} napos sorozatod!`;
+      else msg = st.best > 0 ? `Rögzíts ma egy étkezést és indul az új streak – a rekordod ${st.best} nap, döntsd meg!` : 'Rögzíts ma egy étkezést, és elindul az első streaked!';
+      $('streakMsg').textContent = msg;
+
+      // Elmúlt 7 nap
+      const today = todayISO();
+      let html = '';
+      for (let i = 6; i >= 0; i--) {
+        const d = new Date(); d.setDate(d.getDate() - i);
+        const iso = toISO(d);
+        const on = logged.has(iso);
+        html += `<div class="streak-day ${on ? 'on' : ''} ${iso === today ? 'today' : ''}" style="--i:${6 - i}">
+          <span class="streak-dot">${on ? '🔥' : ''}</span>
+          <span class="streak-lbl">${d.toLocaleDateString('hu-HU', { weekday: 'short' })}</span></div>`;
+      }
+      $('streakWeek').innerHTML = html;
+
+      // Következő mérföldkő + jelvények
+      const next = FS.MILESTONES.find(m => m > st.current);
+      const prevM = [...FS.MILESTONES].reverse().find(m => m <= st.current) || 0;
+      const nextEl = $('streakNext');
+      if (next) {
+        const pct = Math.round((st.current - prevM) / (next - prevM) * 100);
+        nextEl.innerHTML = `<div class="streak-next-top"><span>Következő mérföldkő: <b>${next} nap</b></span><span>${next - st.current} nap múlva</span></div>
+          <div class="streak-bar"><span style="width:${pct}%"></span></div>`;
+      } else {
+        nextEl.innerHTML = '<div class="streak-next-top"><span>🏆 Minden mérföldkövet teljesítettél – legenda vagy!</span></div>';
+      }
+      $('streakBadges').innerHTML = FS.MILESTONES.map(m =>
+        `<span class="streak-badge ${st.best >= m ? 'earned' : ''}" title="${m} napos streak">${st.best >= m ? '🏅' : '🔒'} ${m}</span>`).join('');
+    };
+
+    const celebrateIfNew = (before) => {
+      if (selectedDate !== todayISO() || before.loggedToday) return;
+      const after = getStreak();
+      if (!after.loggedToday) return;
+      const card = $('streakCard');
+      if (card) {
+        card.classList.remove('pop'); void card.offsetWidth; card.classList.add('pop');
+        card.scrollIntoView({ behavior: FS.reducedMotion() ? 'auto' : 'smooth', block: 'nearest' });
+      }
+      if (FS.MILESTONES.includes(after.current)) {
+        FS.confetti(90);
+        FS.toast(`🏅 ${after.current} napos mérföldkő – gratulálunk!`);
+      } else {
+        FS.toast(after.current > 1 ? `🔥 ${after.current}. napos streak!` : '🔥 Elindult a streaked!');
+      }
+    };
+
+    const renderAll = () => { renderFoods(); renderWater(); renderWeek(); renderStreak(); };
 
     // ---------- Étel hozzáadása / törlés ----------
     const addFoodEntry = (entry) => {
+      const before = getStreak();
       const all = getAllFoods();
       all.push({ id: newId(), date: selectedDate, image: '', ...entry });
       saveAllFoods(all);
       renderAll();
+      celebrateIfNew(before);
     };
 
     foodList.addEventListener('click', (e) => {
@@ -600,10 +958,12 @@ document.addEventListener('DOMContentLoaded', () => {
       const prev = getAllFoods().filter(f => f.date === toISO(d));
       if (!prev.length) { alert('Az előző napon nincs rögzített étel.'); return; }
       if (!confirm(`${prev.length} étel másolása az előző napról?`)) return;
+      const before = getStreak();
       const all = getAllFoods();
       prev.forEach(f => all.push({ ...f, id: newId(), date: selectedDate }));
       saveAllFoods(all);
       renderAll();
+      celebrateIfNew(before);
     });
 
     // ---------- Napi adatok exportálása ----------
@@ -824,7 +1184,14 @@ document.addEventListener('DOMContentLoaded', () => {
   };
 
   const getCustomPlans = () => JSON.parse(localStorage.getItem('customWorkoutPlans')) || {};
-  const getAllWorkoutPlans = () => ({ ...defaultWorkoutPlans, ...getCustomPlans() });
+  // A csoportok magukkal hozzák az egyéni tervüket, így a tagok is látják és el tudják indítani
+  const getGroupPlans = () => {
+    const out = {};
+    Object.values(window.FitShared.allGroups()).forEach(g => { if (g && g.planSnapshot && g.planId) out[g.planId] = g.planSnapshot; });
+    return out;
+  };
+  const getAllWorkoutPlans = () => ({ ...defaultWorkoutPlans, ...getGroupPlans(), ...getCustomPlans() });
+  window.FitShared.getAllPlans = getAllWorkoutPlans;
 
   // DOM Elemek kiválasztása
   const openNewPlanModalBtn = document.getElementById('openNewPlanModalBtn');
@@ -867,12 +1234,12 @@ document.addEventListener('DOMContentLoaded', () => {
 
       cardEl.innerHTML = `
         <div class="card-image-wrapper">
-          <img src="${imgSrc}" class="card-image" alt="${plan.title}" onerror="this.src='${defaultImg}'">
+          <img src="${FitShared.esc(imgSrc)}" class="card-image" alt="${FitShared.esc(plan.title)}" onerror="this.src='${defaultImg}'">
         </div>
         <div class="card-content">
-          <h3 class="card-title">${plan.title}</h3>
-          <p class="card-subtitle">${plan.subtitle}</p>
-          <a href="workout-detail.html?id=${id}" class="btn-primary card-btn">
+          <h3 class="card-title">${FitShared.esc(plan.title)}</h3>
+          <p class="card-subtitle">${FitShared.esc(plan.subtitle)}</p>
+          <a href="workout-detail.html?id=${encodeURIComponent(id)}" class="btn-primary card-btn">
             Edzésterv indítása <i data-lucide="chevron-right"></i>
           </a>
         </div>
@@ -921,191 +1288,555 @@ document.addEventListener('DOMContentLoaded', () => {
   renderCustomWorkoutCards();
 
   // RÉSZLETES NÉZET KEZELÉSE (WORKOUT-DETAIL.HTML)
+  const FSd = window.FitShared;
+  const todayWeekdayIdx = () => (new Date().getDay() + 6) % 7; // hétfő = 0
+
+  // "Egyéni edzés indítása" (workout.html): az edzéslejátszó terv- és napválasztóval nyílik meg
+  const playerMissing = () => alert('Az edzéslejátszó nem töltődött be. Ellenőrizd, hogy a workout-player.js és a features.css ugyanabban a mappában van, mint a script.js, és a HTML-ben be vannak húzva.');
+  const quickStartBtn = document.getElementById('quickStartBtn');
+  if (quickStartBtn) {
+    quickStartBtn.addEventListener('click', () => {
+      if (!window.WorkoutPlayer) { playerMissing(); return; }
+      const plans = getAllWorkoutPlans();
+      const last = localStorage.getItem('lastWorkoutPlan');
+      // Ha csoportban vagy, alapból a csoport közös terve nyílik meg
+      const grp = FSd.currentUser() ? FSd.groupForUser(FSd.currentUser().email) : null;
+      const planId = plans[last] ? last : (grp && plans[grp.planId] ? grp.planId : '1');
+      window.WorkoutPlayer.open({ plans, planId, plan: plans[planId], dayIndex: todayWeekdayIdx() });
+    });
+  }
+
+  // Edzések fül: a csoport közös terve kiemelve, élő csatlakozási lehetőséggel
+  const groupPlanSection = document.getElementById('groupPlanSection');
+  if (groupPlanSection && currentUser) {
+    const esc = FSd.esc;
+    const renderGroupPlan = () => {
+      const g = FSd.groupForUser(currentUser.email);
+      const plan = g ? (getAllWorkoutPlans()[g.planId] || g.planSnapshot) : null;
+      if (!g || !plan) { groupPlanSection.hidden = true; groupPlanSection.innerHTML = ''; return; }
+      const sched = plan.schedule || [];
+      const todayIdx = todayWeekdayIdx();
+      const entry = sched[todayIdx];
+      const rest = FSd.isRestDay(entry);
+      const ws = FSd.weekStart();
+      const doneDays = new Set(FSd.workoutHistory(currentUser.email).filter(w => String(w.planId) === String(g.planId))
+        .map(w => FSd.workoutDay(w)).filter(d => d && d >= ws).map(d => (FSd.fromISO(d).getDay() + 6) % 7));
+      const short = ['H', 'K', 'Sz', 'Cs', 'P', 'Szo', 'V'];
+      const dots = sched.map((e, i) => `<span class="gp-day ${FSd.isRestDay(e) ? 'rest' : ''} ${doneDays.has(i) ? 'done' : ''} ${i === todayIdx ? 'today' : ''}" title="${esc(e.name)}">${short[i] || ''}</span>`).join('');
+      const now = Date.now();
+      const live = Object.entries(g.live || {}).filter(([em, l]) => em !== currentUser.email && l && !l.ended && now - Date.parse(l.updatedAt) < 90 * 60000);
+      const liveHTML = live.map(([em, l]) => `
+        <a class="gp-live" href="workout-detail.html?id=${encodeURIComponent(l.planId != null ? l.planId : g.planId)}&start=${l.dayIndex != null ? Number(l.dayIndex) : todayIdx}&join=${encodeURIComponent(em)}">
+          <span class="live-dot"></span><span><b>${esc(l.name || em)}</b> most edz${l.progress != null ? ` · ${Number(l.progress)}%` : ''}</span><em>Csatlakozom</em>
+        </a>`).join('');
+      groupPlanSection.hidden = false;
+      groupPlanSection.innerHTML = `
+        <div class="section-header">A csoportod terve</div>
+        <div class="group-plan-card">
+          <div class="gp-head">
+            <div><span class="gp-badge">${esc(g.name)}</span><h3>${esc(plan.title)}</h3><p>${esc(plan.subtitle || '')}</p></div>
+          </div>
+          <div class="gp-week" aria-label="Heti beosztás">${dots}</div>
+          <p class="gp-today">${rest ? 'Ma pihenőnap a tervben 😴' : `Ma: <b>${esc(entry ? entry.name : '')}</b>`}</p>
+          ${liveHTML ? `<div class="gp-lives">${liveHTML}</div>` : ''}
+          <div class="gp-actions">
+            <button type="button" class="btn-primary" id="gpStart" ${rest ? 'disabled' : ''}><i data-lucide="play"></i> Mai edzés indítása</button>
+            <a class="btn-secondary" href="workout-detail.html?id=${encodeURIComponent(g.planId)}" style="text-decoration:none"><i data-lucide="calendar"></i> Teljes terv</a>
+          </div>
+        </div>`;
+      if (window.lucide) window.lucide.createIcons();
+      const start = document.getElementById('gpStart');
+      if (start) start.addEventListener('click', () => {
+        if (!window.WorkoutPlayer) { playerMissing(); return; }
+        const plans = getAllWorkoutPlans();
+        localStorage.setItem('lastWorkoutPlan', g.planId);
+        window.WorkoutPlayer.open({ plans, planId: g.planId, plan: plans[g.planId] || g.planSnapshot, dayIndex: todayIdx });
+      });
+    };
+    renderGroupPlan();
+    window.addEventListener('fp:groups-updated', renderGroupPlan);
+    window.addEventListener('fp:workout-saved', renderGroupPlan);
+    window.addEventListener('storage', (e) => { if (e.key === 'fp_groups' || (e.key && e.key.startsWith('userGroup_'))) renderGroupPlan(); });
+    if (window.FitSync) window.FitSync.startPolling(true);
+  }
+
   const detailContainer = document.getElementById('workoutDetailContent');
   if (detailContainer) {
     const urlParams = new URLSearchParams(window.location.search);
-    const planId = urlParams.get('id') || '1';
-    
+    const requestedId = urlParams.get('id') || '1';
     const allPlans = getAllWorkoutPlans();
-    const plan = allPlans[planId] || allPlans['1'];
+    const planId = allPlans[requestedId] ? requestedId : '1';
+    const plan = allPlans[planId];
+    const todayIdx = todayWeekdayIdx();
+    const schedule = plan.schedule || [];
+    const esc = FSd.esc;
+    const safeImg = (u) => esc(u || 'https://images.unsplash.com/photo-1517838277536-f5f99be501cd?q=80&w=1200&auto=format&fit=crop');
 
-    let calendarCardsHTML = (plan.schedule || []).map(item => {
-      const isRest = item.name.toLowerCase().includes('pihenő') || item.name.toLowerCase().includes('séta');
+    const todayEntry = schedule[todayIdx];
+    const todayIsWorkout = todayEntry && !FSd.isRestDay(todayEntry);
+
+    const tilesHTML = schedule.map((item, i) => {
+      const rest = FSd.isRestDay(item);
+      const today = i === todayIdx;
       return `
-        <div style="
-          background: rgba(255, 255, 255, 0.03);
-          border: 1px solid ${isRest ? 'rgba(255, 255, 255, 0.08)' : 'var(--primary, #3b82f6)'};
-          border-radius: 12px;
-          padding: 16px;
-          display: flex;
-          flex-direction: column;
-          gap: 10px;
-          min-width: 0;
-          box-shadow: 0 4px 12px rgba(0, 0, 0, 0.1);
-          opacity: ${isRest ? '0.75' : '1'};
-        ">
-          <div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid rgba(255, 255, 255, 0.1); padding-bottom: 8px;">
-            <span style="font-weight: 700; font-size: 1.1rem; color: #fff;">${item.day}</span>
-            <span style="
-              font-size: 0.75rem; 
-              padding: 2px 8px; 
-              border-radius: 20px; 
-              background: ${isRest ? 'rgba(255,255,255,0.1)' : 'rgba(59, 130, 246, 0.2)'};
-              color: ${isRest ? '#9ca3af' : '#60a5fa'};
-              font-weight: 600;
-            ">${isRest ? 'Pihenő' : 'Edzés'}</span>
+        <article class="day-tile ${rest ? 'is-rest' : ''} ${today ? 'is-today' : ''}" data-day="${i}" style="--i:${i}">
+          <div class="day-tile-top">
+            <span class="day-tile-name">${esc(item.day)}</span>
+            <span class="day-tile-tags">
+              ${today ? '<span class="pill pill-today">Ma</span>' : ''}
+              <span class="pill ${rest ? 'pill-rest' : 'pill-work'}">${rest ? 'Pihenő' : 'Edzés'}</span>
+            </span>
           </div>
-
-          <div style="font-size: 0.95rem; font-weight: 600; color: ${isRest ? '#9ca3af' : '#fff'}; margin-bottom: 4px;">
-            ${item.name}
-          </div>
-
-          <ul style="list-style: none; padding: 0; margin: 0; font-size: 0.85rem; color: #d1d5db; display: flex; flex-direction: column; gap: 6px;">
-            ${(item.details || []).map(d => `
-              <li style="display: flex; align-items: flex-start; gap: 6px;">
-                <span style="color: var(--primary, #3b82f6); font-weight: bold;">•</span>
-                <span>${d}</span>
-              </li>
-            `).join('')}
+          <div class="day-tile-title">${esc(item.name)}</div>
+          <ul class="day-tile-list">
+            ${(item.details || []).map(d => `<li><span>•</span><span>${esc(d)}</span></li>`).join('')}
           </ul>
-        </div>
-      `;
+          <div class="day-tile-done"><i data-lucide="check-circle-2"></i> Teljesítve</div>
+          ${rest ? '' : `<button type="button" class="day-start" data-day="${i}"><i data-lucide="play"></i> Indítás</button>`}
+        </article>`;
     }).join('');
 
     detailContainer.innerHTML = `
-      <img src="${plan.image}" class="workout-banner" alt="${plan.title}">
-      <div class="hero-box">
-        <h2>${plan.title}</h2>
-        <p style="color: var(--primary, #3b82f6); font-weight: 500; margin-bottom: 8px;">${plan.subtitle}</p>
-        <p>${plan.description}</p>
-        <button class="btn-primary" style="width: 100%; margin-top: 12px;">
-          <i data-lucide="play-circle"></i> Terv Indítása & Követése
+      <img src="${safeImg(plan.image)}" class="workout-banner" alt="${esc(plan.title)}">
+      <div class="hero-box plan-hero">
+        <h2>${esc(plan.title)}</h2>
+        <p class="plan-sub">${esc(plan.subtitle)}</p>
+        <p>${esc(plan.description)}</p>
+        <button type="button" class="btn-primary start-plan-btn" id="startPlanBtn">
+          <i data-lucide="play-circle"></i>
+          ${todayIsWorkout ? `Mai edzés indítása · ${esc(todayEntry.name)}` : 'Edzés indítása – válassz napot'}
         </button>
       </div>
-
-      <section style="margin-top: 32px;">
+      <section class="plan-week">
         <div class="section-header" style="font-size: 1.3rem; font-weight: 700; margin-bottom: 16px;">Heti Beosztás</div>
-        <div style="
-          display: grid;
-          grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-          gap: 16px;
-        ">
-          ${calendarCardsHTML}
-        </div>
-      </section>
-    `;
+        <div class="day-grid">${tilesHTML}</div>
+      </section>`;
 
-    if (window.lucide) {
-      lucide.createIcons();
+    const joinEmail = urlParams.get('join') || null;     // más edzéséhez csatlakozás
+    const launch = (dayIndex) => {
+      if (!window.WorkoutPlayer) { playerMissing(); return; }
+      localStorage.setItem('lastWorkoutPlan', planId);
+      window.WorkoutPlayer.open({ plan, planId, dayIndex, joinEmail });
+    };
+
+    detailContainer.addEventListener('click', (e) => {
+      const tileBtn = e.target.closest('.day-start');
+      if (tileBtn) { launch(Number(tileBtn.dataset.day)); return; }
+      if (e.target.closest('#startPlanBtn')) launch(todayIdx);
+    });
+
+    // Az e heti, ennél a tervnél már teljesített napok megjelölése
+    const markDone = () => {
+      const email = currentUser && currentUser.email;
+      if (!email) return;
+      const ws = FSd.weekStart();
+      const doneDays = new Set(FSd.workoutHistory(email)
+        .filter(w => w.planId === planId)
+        .map(w => FSd.workoutDay(w))
+        .filter(d => d && d >= ws)
+        .map(d => (FSd.fromISO(d).getDay() + 6) % 7));
+      detailContainer.querySelectorAll('.day-tile').forEach(t => t.classList.toggle('is-done', doneDays.has(Number(t.dataset.day))));
+    };
+    markDone();
+    window.addEventListener('fp:workout-saved', markDone);
+
+    if (window.lucide) lucide.createIcons();
+
+    // Csoportból érkezve (?start=today) a lejátszó automatikusan megnyílik
+    if (urlParams.get('start')) {
+      const qd = urlParams.get('start') === 'today' ? todayIdx : Number(urlParams.get('start'));
+      // Az URL-ből kivesszük az indító paramétert, így újratöltéskor nem indul újra (és nem írja felül a folytatást)
+      try { const u = new URL(location.href); u.searchParams.delete('start'); u.searchParams.delete('group'); u.searchParams.delete('join'); history.replaceState(null, '', u.pathname + u.search); } catch (e) { /* nem kritikus */ }
+      setTimeout(() => {
+        if (window.WorkoutPlayer && window.WorkoutPlayer.hasActive()) return;   // megkezdett edzés: a „Folytatás” sáv kezeli
+        launch(Number.isInteger(qd) && qd >= 0 && qd < 7 ? qd : todayIdx);
+      }, 450);
     }
   }
 
   // ==========================================
-  // 6. CSOPORT LÉTREHOZÁSA / CSATLAKOZÁS (INDEX.HTML)
+  // 6. CSOPORTOK (INDEX.HTML): létrehozás, csatlakozás, eredménytábla, aktivitás, üzenőfal
   // ==========================================
   const noGroupView = document.getElementById('noGroupView');
   const activeGroupView = document.getElementById('activeGroupView');
 
   if (noGroupView && activeGroupView && currentUser) {
-    const groupKey = 'userGroup_' + currentUser.email;
-    const getGroup = () => JSON.parse(localStorage.getItem(groupKey)) || null;
-    const saveGroup = (g) => localStorage.setItem(groupKey, JSON.stringify(g));
-    const escapeHtml = (str) => String(str).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    const FS = window.FitShared;
+    const { esc, toISO, fromISO, todayISO, addDays, weekStart } = FS;
+    const me = currentUser.email;
+
     const initialsOf = (name) => {
-      const p = name.trim().split(' ');
-      return (p.length >= 2 ? p[0][0] + p[p.length - 1][0] : (p[0][0] || '')).toUpperCase();
+      const p = String(name).trim().split(' ');
+      return ((p.length >= 2 ? p[0][0] + p[p.length - 1][0] : (p[0][0] || '')) || '?').toUpperCase();
     };
 
-    const myGroupName = document.getElementById('myGroupName');
-    const myGroupDesc = document.getElementById('myGroupDesc');
-    const myGroupPlan = document.getElementById('myGroupPlan');
-    const groupTodayTitle = document.getElementById('groupTodayTitle');
-    const groupTodayText = document.getElementById('groupTodayText');
-    const groupStartBtn = document.getElementById('groupStartBtn');
-    const groupMemberList = document.getElementById('groupMemberList');
-    const groupChatMessages = document.getElementById('groupChatMessages');
-    const groupChatForm = document.getElementById('groupChatForm');
-    const groupChatInput = document.getElementById('groupChatInput');
-    const createGroupForm = document.getElementById('createGroupForm');
-    const leaveGroupBtn = document.getElementById('leaveGroupBtn');
+    const $g = (id) => document.getElementById(id);
+    const myGroupName = $g('myGroupName');
+    const myGroupDesc = $g('myGroupDesc');
+    const myGroupPlan = $g('myGroupPlan');
+    const myGroupCode = $g('myGroupCode');
+    const groupTodayTitle = $g('groupTodayTitle');
+    const groupTodayText = $g('groupTodayText');
+    const groupStartBtn = $g('groupStartBtn');
+    const groupChatMessages = $g('groupChatMessages');
+    const groupChatForm = $g('groupChatForm');
+    const groupChatInput = $g('groupChatInput');
+    const createGroupForm = $g('createGroupForm');
+    const leaveGroupBtn = $g('leaveGroupBtn');
 
+    let period = 'week';    // 'week' | 'month'
+    let metric = 'score';   // 'score' | 'workouts' | 'streak'
+    let openMember = null;  // kinyitott tag (email)
+    let curGroup = null;    // a most kirajzolt csoport (az összesítők innen jönnek)
+    const iAmAdmin = (g) => ((g.members.find(m => m.email === me) || {}).role === 'admin');
+
+    // ---------- Adatréteg: napi adatok tagonként ----------
+    // Valódi tagok: a saját localStorage-adataikból (workoutHistory_, calories_).
+    // Demó tagok (nyilvános csoportok): determinisztikus, a dátumból számolt példaadatok – a felületen jelölve.
+    const hash = (str) => { let h = 2166136261; for (let i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 16777619); } return h >>> 0; };
+    const rnd = (seed) => (hash(seed) % 10000) / 10000;
+
+    const demoDay = (m, iso, plan) => {
+      const wd = (fromISO(iso).getDay() + 6) % 7;
+      const entry = plan && plan.schedule ? plan.schedule[wd] : null;
+      const activity = 0.5 + (hash(m.email) % 35) / 100;
+      const workouts = [];
+      if (entry && !FS.isRestDay(entry) && rnd(m.email + iso + 'w') < activity) {
+        const hour = 6 + Math.floor(rnd(m.email + iso + 'h') * 14);
+        const minute = Math.floor(rnd(m.email + iso + 'm') * 60);
+        const now = new Date();
+        if (iso < todayISO() || hour <= now.getHours()) {
+          workouts.push({
+            name: `${plan.title} – ${entry.name}`,
+            sets: 12 + Math.floor(rnd(m.email + iso + 's') * 12),
+            minutes: 40 + Math.floor(rnd(m.email + iso + 'd') * 35),
+            ts: `${iso}T${FS.pad(hour)}:${FS.pad(minute)}:00`
+          });
+        }
+      }
+      return { workouts, food: rnd(m.email + iso + 'f') < 0.85 };
+    };
+
+    const realDays = (m) => {
+      const map = {};
+      const slot = (d) => (map[d] = map[d] || { workouts: [], food: false });
+      const sum = m.email !== me && curGroup && curGroup.summaries ? curGroup.summaries[m.email] : null;
+      if (sum) {
+        (sum.workouts || []).forEach(w => slot(w.date).workouts.push({ name: w.name || 'Edzés', sets: Number(w.sets) || 0, minutes: Number(w.minutes) || 0, ts: w.ts || w.date }));
+        (sum.foodDays || []).forEach(d => { slot(d).food = true; });
+        return map;
+      }
+      FS.workoutHistory(m.email).forEach(w => {
+        const d = FS.workoutDay(w);
+        if (!d) return;
+        slot(d).workouts.push({
+          name: w.name || 'Edzés',
+          sets: Number(w.sets) || 0,
+          minutes: Math.round((Number(w.durationSec) || 0) / 60),
+          ts: w.date || d
+        });
+      });
+      FS.foodDays(m.email).forEach(d => { slot(d).food = true; });
+      return map;
+    };
+
+    const daySource = (m, plan) => {
+      if (m.demo) {
+        const cache = {};
+        return (iso) => cache[iso] || (cache[iso] = demoDay(m, iso, plan));
+      }
+      const map = realDays(m);
+      return (iso) => map[iso] || { workouts: [], food: false };
+    };
+
+    const isPrivate = (m) => {
+      if (m.demo || m.email === me) return false;
+      const sum = curGroup && curGroup.summaries ? curGroup.summaries[m.email] : null;
+      return sum ? sum.public === false : !FS.publicProfile(m.email);
+    };
+
+    const memberStats = (m, plan, from, to) => {
+      const get = daySource(m, plan);
+      const today = todayISO();
+      let workouts = 0, sets = 0, minutes = 0, logged = 0;
+      for (let iso = from; iso <= to; iso = addDays(iso, 1)) {
+        const d = get(iso);
+        workouts += d.workouts.length;
+        d.workouts.forEach(w => { sets += w.sets; minutes += w.minutes; });
+        if (d.food) logged++;
+      }
+      const ws = weekStart();
+      const weekDots = [];
+      for (let i = 0; i < 7; i++) {
+        const iso = addDays(ws, i);
+        weekDots.push({ on: iso <= today && get(iso).workouts.length > 0, future: iso > today });
+      }
+      // Étkezési streak
+      let foodSet;
+      if (m.demo) { foodSet = new Set(); for (let i = 0; i < 120; i++) { const iso = addDays(today, -i); if (get(iso).food) foodSet.add(iso); } }
+      else foodSet = FS.foodDays(m.email);
+      const streak = FS.calcStreak(foodSet);
+      // Utolsó edzés (max. 60 nap)
+      let last = null;
+      for (let i = 0; i < 60 && !last; i++) {
+        const iso = addDays(today, -i);
+        const w = get(iso).workouts;
+        if (w.length) last = { iso, name: w[w.length - 1].name };
+      }
+      const score = workouts * 50 + sets * 2 + logged * 10;
+      const trainedToday = get(today).workouts.length > 0;
+      return { workouts, sets, minutes, logged, streak, weekDots, last, score, trainedToday };
+    };
+
+    const rangeFor = (p) => {
+      const today = todayISO();
+      return p === 'month' ? [addDays(today, -29), today] : [weekStart(), today];
+    };
+
+    const relDay = (iso) => {
+      const diff = Math.round((fromISO(todayISO()) - fromISO(iso)) / 86400000);
+      return diff <= 0 ? 'ma' : diff === 1 ? 'tegnap' : `${diff} napja`;
+    };
+
+    // ---------- Eredménytábla ----------
+    const MEDALS = ['🥇', '🥈', '🥉'];
+    const metricValue = (st) => metric === 'workouts' ? { v: st.workouts, u: 'edzés' }
+      : metric === 'streak' ? { v: st.streak.current, u: 'nap' }
+      : { v: st.score, u: 'pont' };
+
+    const renderLeaderboard = (group, plan) => {
+      const [from, to] = rangeFor(period);
+      const rows = group.members.map(m => ({ m, priv: isPrivate(m), st: isPrivate(m) ? null : memberStats(m, plan, from, to) }));
+      const visible = rows.filter(r => !r.priv).sort((a, b) => {
+        const av = metricValue(a.st).v, bv = metricValue(b.st).v;
+        return bv - av || b.st.score - a.st.score || a.m.name.localeCompare(b.m.name, 'hu');
+      });
+      const hidden = rows.filter(r => r.priv);
+      const max = Math.max(1, ...visible.map(r => metricValue(r.st).v));
+
+      const cheers = group.cheers || [];
+      const wsStart = weekStart();
+      const today = todayISO();
+
+      const html = visible.map((r, i) => {
+        const { m, st } = r;
+        const val = metricValue(st);
+        const isMe = m.email === me;
+        const open = openMember === m.email;
+        const received = cheers.filter(c => c.to === m.email && c.day >= wsStart).length;
+        const cheeredToday = cheers.some(c => c.from === me && c.to === m.email && c.day === today);
+        const streakTxt = st.streak.current > 0 ? `🔥 ${st.streak.current} nap` : '–';
+        const dots = st.weekDots.map(d => `<i class="${d.on ? 'on' : ''} ${d.future ? 'future' : ''}"></i>`).join('');
+        return `
+          <div class="lb-item ${open ? 'open' : ''} ${isMe ? 'is-me' : ''}" data-key="${esc(m.email)}" style="--i:${i}">
+            <button type="button" class="lb-row" aria-expanded="${open}">
+              <span class="lb-rank">${MEDALS[i] && val.v > 0 ? MEDALS[i] : i + 1}</span>
+              <span class="member-avatar">${esc(initialsOf(m.name))}</span>
+              <span class="lb-info">
+                <strong>${esc(m.name)}${isMe ? ' <em>(Ti)</em>' : ''}${m.demo ? ' <span class="demo-tag">demó</span>' : ''}${m.role === 'admin' ? ' <span class="admin-tag">alapító</span>' : ''}${st.trainedToday ? ' <span class="today-tag">✔ ma edzett</span>' : ''}</strong>
+                <small>${st.workouts} edzés · ${streakTxt}</small>
+              </span>
+              <span class="lb-dots" title="Ezen a héten">${dots}</span>
+              <span class="lb-val"><b>${val.v}</b><i>${val.u}</i></span>
+              <i data-lucide="chevron-down" class="lb-chev"></i>
+            </button>
+            <div class="lb-bar"><span style="--w:${Math.round(val.v / max * 100)}%"></span></div>
+            <div class="lb-detail"><div class="lb-detail-in">
+              <div class="lb-stats">
+                <div><span>Edzés</span><b>${st.workouts}</b></div>
+                <div><span>Edzésidő</span><b>${st.minutes >= 60 ? Math.floor(st.minutes / 60) + ' ó ' + (st.minutes % 60) + ' p' : st.minutes + ' p'}</b></div>
+                <div><span>Sorozat</span><b>${st.sets}</b></div>
+                <div><span>Kaja-streak</span><b>🔥 ${st.streak.current}<small> / rekord ${st.streak.best}</small></b></div>
+                <div><span>Naplózott nap</span><b>${st.logged}</b></div>
+                <div><span>Pont</span><b>${st.score}</b></div>
+              </div>
+              <div class="lb-last">${st.last ? `Utolsó edzés: <b>${esc(st.last.name)}</b> · ${relDay(st.last.iso)}` : 'Még nincs rögzített edzés.'}</div>
+              ${isMe ? (received ? `<div class="lb-cheers">💪 ${received} szurkolást kaptál ezen a héten</div>` : '')
+                : `<button type="button" class="cheer-btn ${cheeredToday ? 'done' : ''}" data-to="${esc(m.email)}" ${cheeredToday ? 'disabled' : ''}>💪 ${cheeredToday ? 'Ma már szurkoltál' : 'Szurkolok!'}${received ? ` <span>${received}</span>` : ''}</button>`}
+              ${!isMe && !m.demo && iAmAdmin(group) ? `<button type="button" class="kick-btn" data-email="${esc(m.email)}" data-name="${esc(m.name)}"><i data-lucide="user-minus"></i> Eltávolítás</button>` : ''}
+            </div></div>
+          </div>`;
+      }).join('');
+
+      const hiddenHtml = hidden.length ? `<div class="lb-hidden">🔒 ${hidden.map(r => esc(r.m.name)).join(', ')} – privát profil</div>` : '';
+      $g('leaderboard').innerHTML = html + hiddenHtml;
+      if (window.lucide) lucide.createIcons();
+    };
+
+    // ---------- Heti csapatcél ----------
+    const renderTeamGoal = (group, plan) => {
+      const [from, to] = rangeFor('week');
+      const active = group.members.filter(m => !isPrivate(m));
+      const total = active.reduce((a, m) => a + memberStats(m, plan, from, to).workouts, 0);
+      const goal = Number(group.weeklyGoal) || Math.max(4, group.members.length * 2);
+      const pct = Math.min(100, Math.round(total / goal * 100));
+      const reached = total >= goal;
+      const canEdit = group.public || (group.members.find(m => m.email === me) || {}).role === 'admin';
+      $g('teamGoal').innerHTML = `
+        <div class="goal-top">
+          <span>🎯 Csapat heti cél</span>
+          <span><b>${total}</b> / ${goal} edzés ${canEdit ? '<button type="button" class="goal-edit" title="Cél módosítása"><i data-lucide="pencil"></i></button>' : ''}</span>
+        </div>
+        <div class="goal-bar ${reached ? 'reached' : ''}"><span style="--w:${pct}%"></span></div>
+        <div class="goal-note">${reached ? '🎉 A csapat teljesítette a heti célt – szép munka!' : `Még ${goal - total} edzés kell a heti célig.`}</div>`;
+      if (window.lucide) lucide.createIcons();
+    };
+
+    // ---------- Aktivitás-feed ----------
+    const renderFeed = (group, plan) => {
+      const events = [];
+      const today = todayISO();
+      group.members.filter(m => !isPrivate(m)).forEach(m => {
+        const get = daySource(m, plan);
+        for (let i = 0; i < 14; i++) {
+          const iso = addDays(today, -i);
+          get(iso).workouts.forEach(w => events.push({ m, iso, w, t: new Date(w.ts).getTime() || fromISO(iso).getTime() }));
+        }
+      });
+      events.sort((a, b) => b.t - a.t);
+      const feed = $g('groupFeed');
+      if (!events.length) { feed.innerHTML = '<div class="chat-msg"><div style="color: var(--muted);">Még nincs edzés a csapatban. Legyél te az első! 💪</div></div>'; return; }
+      feed.innerHTML = events.slice(0, 8).map((e, i) => {
+        const time = e.iso === today ? new Date(e.t).toLocaleTimeString('hu-HU', { hour: '2-digit', minute: '2-digit' }) : '';
+        return `
+          <div class="feed-item" style="--i:${i}">
+            <div class="member-avatar">${esc(initialsOf(e.m.name))}</div>
+            <div class="feed-text">
+              <div><b>${esc(e.m.name)}${e.m.email === me ? ' (Ti)' : ''}</b> befejezte: ${esc(e.w.name)}</div>
+              <small>${e.w.sets ? e.w.sets + ' sorozat · ' : ''}${e.w.minutes ? e.w.minutes + ' perc · ' : ''}${relDay(e.iso)}${time ? ' ' + time : ''}</small>
+            </div>
+          </div>`;
+      }).join('');
+    };
+
+    // ---------- Kalória ma ----------
+    const fmtN = (n) => Math.round(n).toLocaleString('hu-HU');
+    const renderCalories = (group) => {
+      const box = $g('groupCalories');
+      if (!box) return;
+      const today = todayISO();
+      const days = Array.from({ length: 7 }, (_, i) => addDays(today, i - 6));
+      const sums = [];
+      const rows = group.members.filter(m => !m.demo).sort((a, b) => (a.email === me ? -1 : b.email === me ? 1 : 0)).map(m => {
+        const isMe = m.email === me;
+        const sum = isMe ? FS.buildSummary(me) : (group.summaries || {})[m.email];
+        const shared = sum && sum.kcal && (isMe || sum.public !== false);
+        const head = `<span class="member-avatar">${esc(initialsOf(m.name))}</span>`;
+        if (!shared) {
+          return `<div class="cal-row muted">${head}<div class="cal-main"><div class="cal-top"><b>${esc(m.name)}${isMe ? ' <em>(Ti)</em>' : ''}</b><span>${sum ? 'Nem osztja meg' : 'Még nincs adat'}</span></div></div></div>`;
+        }
+        const target = sum.kcalTarget || 2100;
+        const t = sum.kcal[today] || 0;
+        const logged = days.filter(d => sum.kcal[d] > 0);
+        const avg = logged.length ? logged.reduce((a, d) => a + sum.kcal[d], 0) / logged.length : 0;
+        if (t > 0) sums.push(t);
+        const p = Math.min(130, Math.round(t / target * 100));
+        const spark = days.map(d => `<i class="${d === today ? 'today' : ''}" style="--h:${Math.min(100, Math.round((sum.kcal[d] || 0) / target * 100))}%"></i>`).join('');
+        return `<div class="cal-row">${head}<div class="cal-main">
+            <div class="cal-top"><b>${esc(m.name)}${isMe ? ' <em>(Ti)</em>' : ''}</b><span>${t > 0 ? `<strong>${fmtN(t)}</strong> / ${fmtN(target)} kcal` : 'Ma még nem naplózott'}</span></div>
+            <div class="cal-bar ${p > 100 ? 'over' : ''}"><i style="--w:${Math.min(100, p)}%"></i></div>
+            <div class="cal-meta"><small>${logged.length ? `7 napos átlag: ${fmtN(avg)} kcal · ${logged.length} napot naplózott` : 'A héten még nem naplózott'}</small><span class="cal-spark" aria-hidden="true">${spark}</span></div>
+          </div></div>`;
+      });
+      box.innerHTML = rows.join('') || '<p class="empty-msg">Még nincs megosztott adat.</p>';
+      const sub = $g('groupCalSub');
+      if (sub) sub.textContent = sums.length ? `Átlag ma: ${fmtN(sums.reduce((a, b) => a + b, 0) / sums.length)} kcal` : '';
+    };
+
+    // ---------- „Most edznek” sáv ----------
+    const renderLive = (group) => {
+      const el = $g('groupLive');
+      if (!el) return;
+      const now = Date.now();
+      const live = Object.entries(group.live || {}).filter(([, l]) => l && !l.ended && now - Date.parse(l.updatedAt) < 90 * 60000);
+      if (!live.length) { el.hidden = true; el.innerHTML = ''; return; }
+      el.hidden = false;
+      el.innerHTML = '<div class="live-title"><span class="live-dot"></span> Most edznek</div>' + live.map(([email, l]) => `
+        <div class="live-chip">
+          <span class="member-avatar">${esc(initialsOf(l.name || '?'))}</span>
+          <span class="live-info"><b>${esc(l.name || email)}${email === me ? ' (Ti)' : ''}</b><small>${esc(l.label || 'edz')}${l.progress != null ? ' · ' + Number(l.progress) + '%' : ''}</small></span>
+          ${email !== me && l.planId != null && l.dayIndex != null ? `<a class="live-join" href="workout-detail.html?id=${encodeURIComponent(l.planId)}&start=${Number(l.dayIndex)}&join=${encodeURIComponent(email)}"><i data-lucide="user-plus"></i> Csatlakozom</a>` : ''}
+          <i class="live-bar"><span style="--w:${Math.max(0, Math.min(100, Number(l.progress) || 0))}%"></span></i>
+        </div>`).join('');
+      if (window.lucide) window.lucide.createIcons();
+    };
+
+    // ---------- Üzenőfal ----------
     const renderChat = (group) => {
-      groupChatMessages.innerHTML = (group.messages || []).length === 0
+      const msgs = group.messages || [];
+      groupChatMessages.innerHTML = msgs.length === 0
         ? '<div class="chat-msg"><div style="color: var(--muted);">Még nincs üzenet. Írj elsőként!</div></div>'
-        : group.messages.map(m => `
-            <div class="chat-msg">
-              <div class="chat-author">${escapeHtml(m.author)}</div>
-              <div>${escapeHtml(m.text)}</div>
-            </div>`).join('');
+        : msgs.map(m => {
+          const time = m.ts ? new Date(m.ts).toLocaleTimeString('hu-HU', { hour: '2-digit', minute: '2-digit' }) : '';
+          if (m.system) return `<div class="chat-msg system"><div>${esc(m.text)}</div>${time ? `<span class="chat-time">${time}</span>` : ''}</div>`;
+          return `
+            <div class="chat-msg ${m.email === me ? 'mine' : ''}">
+              <div class="chat-author">${esc(m.author)}${time ? `<span class="chat-time">${time}</span>` : ''}</div>
+              <div>${esc(m.text)}</div>
+            </div>`;
+        }).join('');
       groupChatMessages.scrollTop = groupChatMessages.scrollHeight;
     };
 
+    // ---------- Fő megjelenítés ----------
     const renderGroup = () => {
-      const group = getGroup();
+      const group = FS.groupForUser(me);
       if (!group) {
         noGroupView.style.display = 'block';
         activeGroupView.style.display = 'none';
         return;
       }
-
       noGroupView.style.display = 'none';
       activeGroupView.style.display = 'block';
 
+      curGroup = group;
+      const plan = getAllWorkoutPlans()[group.planId] || group.planSnapshot || null;
+      const planTitle = plan ? plan.title : 'Egyéni terv';
+
       myGroupName.textContent = group.name;
       myGroupDesc.textContent = group.desc || 'A közös cél a maximális fejlődés!';
-
-      const plan = getAllWorkoutPlans()[group.planId];
-      const planTitle = plan ? plan.title : 'Egyéni terv';
       myGroupPlan.textContent = 'Közös terv: ' + planTitle;
+      if (myGroupCode) myGroupCode.textContent = group.code;
 
-      // Mai edzés a terv ütemezéséből
-      const todayIdx = (new Date().getDay() + 6) % 7; // hétfő = 0
-      const todayEntry = plan && Array.isArray(plan.schedule) ? plan.schedule[todayIdx] : null;
-      groupTodayTitle.textContent = todayEntry
-        ? 'Mai közös edzés: ' + todayEntry.name
-        : 'Mai közös edzés: ' + planTitle;
+      const todayEntry = plan && Array.isArray(plan.schedule) ? plan.schedule[(new Date().getDay() + 6) % 7] : null;
+      const restToday = todayEntry && FS.isRestDay(todayEntry);
+      groupTodayTitle.textContent = todayEntry ? 'Mai közös edzés: ' + todayEntry.name : 'Mai közös edzés: ' + planTitle;
       groupTodayText.textContent = todayEntry && Array.isArray(todayEntry.details)
         ? todayEntry.details.join(' · ')
         : 'Nézd meg a terv részleteit az edzés indításához.';
-      groupStartBtn.href = 'workout-detail.html?id=' + encodeURIComponent(group.planId);
+      groupStartBtn.href = 'workout-detail.html?id=' + encodeURIComponent(group.planId) + '&start=today&group=' + encodeURIComponent(group.id);
+      groupStartBtn.firstChild.textContent = restToday ? 'Terv megnyitása ' : 'Mai edzés indítása ';
 
-      groupMemberList.innerHTML = group.members.map(m => `
-        <div class="member-item">
-          <div class="member-user">
-            <div class="member-avatar">${escapeHtml(initialsOf(m.name))}</div>
-            <span style="font-size: 0.88rem; font-weight: 500;">${escapeHtml(m.name)}${m.email === currentUser.email ? ' (Ti)' : ''}</span>
-          </div>
-          <span class="status-pending">${m.role === 'admin' ? 'Alapító' : 'Tag'}</span>
-        </div>`).join('');
-
+      renderLive(group);
+      renderCalories(group);
+      renderTeamGoal(group, plan);
+      renderLeaderboard(group, plan);
+      renderFeed(group, plan);
       renderChat(group);
       if (window.lucide) lucide.createIcons();
     };
 
-    const buildGroup = (name, desc, planId) => ({
-      name,
-      desc,
-      planId,
-      members: [{ name: currentUser.name, email: currentUser.email, role: 'admin' }],
-      messages: []
-    });
+    // ---------- Csoport létrehozása / csatlakozás ----------
+    const joinGroupObj = (g) => {
+      const me_ = g.members.find(m => m.email === me);
+      if (!me_) g.members.push({ name: currentUser.name, email: me, role: 'member', joinedAt: new Date().toISOString() });
+      FS.saveGroup(g);
+      FS.setUserGroup(me, g.id);
+      FS.postGroupSystem(me, `👋 ${currentUser.name} csatlakozott a csoporthoz.`, 'join');
+    };
 
-    // Új csoport létrehozása (alapértelmezett vagy egyéni edzéstervvel)
     if (createGroupForm) {
       createGroupForm.addEventListener('submit', (e) => {
         e.preventDefault();
-
-        const name = document.getElementById('g-name').value.trim();
-        const desc = document.getElementById('g-desc').value.trim();
-        let planId = document.getElementById('g-plan').value;
-
+        const name = $g('g-name').value.trim();
+        const desc = $g('g-desc').value.trim();
+        let planId = $g('g-plan').value;
         if (!name) return;
 
         if (planId === 'custom_new') {
-          const customTitle = document.getElementById('g-custom-plan-title').value.trim() || (name + ' terv');
-          const customText = document.getElementById('g-custom-exercises').value;
+          const customTitle = $g('g-custom-plan-title').value.trim() || (name + ' terv');
+          const customText = $g('g-custom-exercises').value;
           planId = 'custom_' + Date.now();
-
           const customPlans = getCustomPlans();
           customPlans[planId] = {
             title: customTitle,
@@ -1117,50 +1848,234 @@ document.addEventListener('DOMContentLoaded', () => {
           localStorage.setItem('customWorkoutPlans', JSON.stringify(customPlans));
         }
 
-        saveGroup(buildGroup(name, desc, planId));
-
+        // Az egyéni terv a csoporttal együtt utazik, így a meghívott tagok is látják és el tudják indítani
+        const snapshot = String(planId).startsWith('custom_') ? getAllWorkoutPlans()[planId] || null : null;
+        const group = {
+          id: FS.newGroupId(), code: FS.makeCode(), createdAt: new Date().toISOString(), metaTs: Date.now(),
+          name, desc, planId, planSnapshot: snapshot, weeklyGoal: null, cheers: [], left: {}, live: {}, summaries: {},
+          members: [{ name: currentUser.name, email: me, role: 'admin', joinedAt: new Date().toISOString() }],
+          messages: []
+        };
+        FS.saveGroup(group);
+        FS.setUserGroup(me, group.id);
         createGroupForm.reset();
-        const extraFields = document.getElementById('newPlanGroupFields');
+        const extraFields = $g('newPlanGroupFields');
         if (extraFields) extraFields.style.display = 'none';
         groupModal.classList.remove('open');
-
         renderGroup();
+        FS.toast('🎉 Csoport létrehozva! Meghívókód: ' + group.code);
       });
     }
 
-    // Csatlakozás nyilvános csoporthoz
+    // Nyilvános csoportok
     document.querySelectorAll('.btn-join[data-name]').forEach(btn => {
-      btn.addEventListener('click', () => {
-        saveGroup(buildGroup(btn.dataset.name, btn.dataset.desc || '', btn.dataset.plan));
+      btn.addEventListener('click', async () => {
+        const pub = FS.PUBLIC_GROUPS.find(p => p.id === btn.dataset.pub) || FS.PUBLIC_GROUPS.find(p => p.name === btn.dataset.name);
+        const groups = FS.allGroups();
+        let g;
+        // Szerveres mód: a szerver adja hozzá a tagot, és közös példányt ad vissza
+        const sync = window.FitSync;
+        if (pub && sync && sync.enabled && sync.token() && await sync.available()) {
+          btn.disabled = true;
+          const seed = FS.ensurePublic(pub, {});
+          const r = await sync.joinByCode(pub.code, seed);
+          btn.disabled = false;
+          if (r.ok) {
+            FS.setUserGroup(me, r.group.id);
+            renderGroup();
+            FS.toast('Üdv a csoportban, ' + currentUser.name.split(' ')[0] + '! 👋');
+            return;
+          }
+        }
+        if (pub) { g = FS.ensurePublic(pub, groups); FS.saveAllGroups(groups); }
+        else {
+          g = { id: FS.newGroupId(), code: FS.makeCode(), createdAt: new Date().toISOString(), name: btn.dataset.name,
+            desc: btn.dataset.desc || '', planId: btn.dataset.plan, weeklyGoal: null, cheers: [], members: [], messages: [] };
+        }
+        joinGroupObj(g);
         renderGroup();
+        FS.toast('Üdv a csoportban, ' + currentUser.name.split(' ')[0] + '! 👋');
       });
     });
+
+    // Meghívókód
+    const joinCodeModal = $g('joinCodeModal');
+    const joinCodeBtn = $g('joinCodeBtn');
+    const joinCodeForm = $g('joinCodeForm');
+    if (joinCodeBtn && joinCodeModal) {
+      joinCodeBtn.addEventListener('click', () => { $g('joinCodeError').textContent = ''; joinCodeModal.classList.add('open'); setTimeout(() => $g('join-code').focus(), 50); });
+      $g('closeJoinModalBtn').addEventListener('click', () => joinCodeModal.classList.remove('open'));
+      joinCodeModal.addEventListener('click', (e) => { if (e.target === joinCodeModal) joinCodeModal.classList.remove('open'); });
+    }
+    if (joinCodeForm) {
+      joinCodeForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const code = $g('join-code').value.trim().toUpperCase();
+        const sync = window.FitSync;
+        if (sync && sync.enabled && sync.token() && await sync.available()) {
+          const pubSeed = FS.PUBLIC_GROUPS.find(p => p.code === code);
+          const r = await sync.joinByCode(code, pubSeed ? FS.ensurePublic(pubSeed, {}) : undefined);
+          if (r.ok) {
+            FS.setUserGroup(me, r.group.id);
+            joinCodeForm.reset(); joinCodeModal.classList.remove('open');
+            renderGroup();
+            FS.toast('Csatlakoztál: ' + r.group.name);
+            return;
+          }
+          if (!r.offline) { $g('joinCodeError').textContent = r.error || 'Ilyen meghívókódú csoportot nem találtunk.'; return; }
+        }
+        const groups = FS.allGroups();
+        FS.PUBLIC_GROUPS.forEach(p => FS.ensurePublic(p, groups)); // a nyilvános csoportok kódja is működjön
+        const g = Object.values(groups).find(x => x.code === code);
+        if (!g) { $g('joinCodeError').textContent = 'Ilyen meghívókódú csoportot nem találtunk ezen az eszközön. (A szerver nem érhető el, ezért csak a helyi csoportok közt kerestünk.)'; return; }
+        FS.saveAllGroups(groups);
+        joinGroupObj(g);
+        joinCodeForm.reset();
+        joinCodeModal.classList.remove('open');
+        renderGroup();
+        FS.toast('Csatlakoztál: ' + g.name);
+      });
+    }
 
     // Kilépés
     if (leaveGroupBtn) {
       leaveGroupBtn.addEventListener('click', () => {
         if (!confirm('Biztosan kilépsz a csoportból?')) return;
-        localStorage.removeItem(groupKey);
+        const g = FS.groupForUser(me);
+        if (g) {
+          const wasAdmin = (g.members.find(m => m.email === me) || {}).role === 'admin';
+          g.members = g.members.filter(m => m.email !== me);
+          g.left = Object.assign({}, g.left, { [me]: new Date().toISOString() });
+          if (g.live) delete g.live[me];
+          if (g.summaries) delete g.summaries[me];
+          const reals = g.members.filter(m => !m.demo);
+          if (!g.public && reals.length === 0) {
+            const all = FS.allGroups(); delete all[g.id]; FS.saveAllGroups(all);
+          } else {
+            if (wasAdmin && reals.length) reals[0].role = 'admin';
+            g.messages = g.messages || [];
+            g.messages.push({ system: true, kind: 'leave', author: 'Rendszer', actor: me, actorName: currentUser.name, text: `🚪 ${currentUser.name} kilépett a csoportból.`, ts: new Date().toISOString() });
+            FS.saveGroup(g);
+          }
+        }
+        FS.clearUserGroup(me);
         renderGroup();
       });
     }
 
-    // Üzenőfal
+    // Meghívókód másolása
+    const copyCodeBtn = $g('copyCodeBtn');
+    if (copyCodeBtn) {
+      copyCodeBtn.addEventListener('click', async () => {
+        const code = myGroupCode.textContent;
+        try { await navigator.clipboard.writeText(code); }
+        catch (err) {
+          const ta = document.createElement('textarea'); ta.value = code; document.body.appendChild(ta); ta.select();
+          try { document.execCommand('copy'); } catch (e2) { /* nem kritikus */ }
+          ta.remove();
+        }
+        FS.toast('Meghívókód másolva: ' + code);
+      });
+    }
+
+    // Üzenőfal küldés
     if (groupChatForm) {
       groupChatForm.addEventListener('submit', (e) => {
         e.preventDefault();
         const text = groupChatInput.value.trim();
-        const group = getGroup();
+        const group = FS.groupForUser(me);
         if (!text || !group) return;
         group.messages = group.messages || [];
-        group.messages.push({ author: currentUser.name, text });
-        saveGroup(group);
+        group.messages.push({ author: currentUser.name, email: me, text, kind: 'chat', ts: new Date().toISOString() });
+        FS.saveGroup(group);
         groupChatInput.value = '';
         renderChat(group);
       });
     }
 
+    // Időszak- és mutatóváltó
+    const segHandler = (id, attr, setter) => {
+      const el = $g(id);
+      if (!el) return;
+      el.addEventListener('click', (e) => {
+        const b = e.target.closest('button');
+        if (!b) return;
+        setter(b.dataset[attr]);
+        el.querySelectorAll('button').forEach(x => x.classList.toggle('active', x === b));
+        renderGroup();
+      });
+    };
+    segHandler('periodSeg', 'period', v => { period = v; });
+    segHandler('metricSeg', 'metric', v => { metric = v; });
+
+    // Eredménytábla: tag kinyitása, szurkolás; cél módosítása
+    const lb = $g('leaderboard');
+    if (lb) {
+      lb.addEventListener('click', (e) => {
+        const cheer = e.target.closest('.cheer-btn');
+        if (cheer && !cheer.disabled) {
+          const g = FS.groupForUser(me);
+          if (!g) return;
+          const target = g.members.find(m => m.email === cheer.dataset.to);
+          g.cheers = g.cheers || [];
+          g.cheers.push({ from: me, to: cheer.dataset.to, day: todayISO() });
+          if (!target || !target.demo) {
+            g.messages = g.messages || [];
+            g.messages.push({ system: true, kind: 'cheer', author: 'Rendszer', actor: me, actorName: currentUser.name, to: cheer.dataset.to, text: `💪 ${currentUser.name} szurkolt ${target ? target.name : 'egy csapattagnak'}!`, ts: new Date().toISOString() });
+          }
+          FS.saveGroup(g);
+          FS.toast('💪 Szurkolás elküldve!');
+          renderGroup();
+          const again = lb.querySelector(`.lb-item[data-key="${CSS.escape(cheer.dataset.to)}"] .cheer-btn`);
+          if (again) { again.classList.add('bounce'); }
+          return;
+        }
+        const kick = e.target.closest('.kick-btn');
+        if (kick) {
+          const g = FS.groupForUser(me);
+          if (!g || !iAmAdmin(g)) return;
+          if (!confirm(`Eltávolítod ${kick.dataset.name} nevű tagot a csoportból?`)) return;
+          g.members = g.members.filter(m => m.email !== kick.dataset.email);
+          g.left = Object.assign({}, g.left, { [kick.dataset.email]: new Date().toISOString() });
+          if (g.live) delete g.live[kick.dataset.email];
+          if (g.summaries) delete g.summaries[kick.dataset.email];
+          openMember = null;
+          FS.saveGroup(g);
+          FS.toast('Tag eltávolítva.');
+          renderGroup();
+          return;
+        }
+        const row = e.target.closest('.lb-row');
+        if (!row) return;
+        const item = row.closest('.lb-item');
+        const willOpen = !item.classList.contains('open');
+        lb.querySelectorAll('.lb-item.open').forEach(x => { x.classList.remove('open'); x.querySelector('.lb-row').setAttribute('aria-expanded', 'false'); });
+        item.classList.toggle('open', willOpen);
+        row.setAttribute('aria-expanded', String(willOpen));
+        openMember = willOpen ? item.dataset.key : null;
+      });
+    }
+    const teamGoalEl = $g('teamGoal');
+    if (teamGoalEl) {
+      teamGoalEl.addEventListener('click', (e) => {
+        if (!e.target.closest('.goal-edit')) return;
+        const g = FS.groupForUser(me);
+        if (!g) return;
+        const cur = Number(g.weeklyGoal) || Math.max(4, g.members.length * 2);
+        const v = prompt('Hány edzés legyen a csapat heti célja?', cur);
+        const n = Number(v);
+        if (v && Number.isFinite(n) && n >= 1 && n <= 200) { g.weeklyGoal = Math.round(n); g.metaTs = Date.now(); FS.saveGroup(g); renderGroup(); }
+      });
+    }
+
+    // Más fülön / fiókból érkező változások azonnali frissítése
+    window.addEventListener('storage', (e) => { if (!e.key || e.key === 'fp_groups' || e.key.startsWith('workoutHistory_') || e.key.startsWith('calories_')) renderGroup(); });
+
+    // Szerverről érkező csoportváltozás (új üzenet, tag, „most edz”) azonnali kirajzolása
+    window.addEventListener('fp:groups-updated', renderGroup);
+    if (window.FitSync) window.FitSync.startPolling(true);              // a csoportoldalon gyorsabban frissítünk
     renderGroup();
+    FS.publishSummary(me);
   }
 
 });
