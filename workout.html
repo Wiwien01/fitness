@@ -11,17 +11,19 @@
   <link rel="stylesheet" href="common.css">
   <link rel="stylesheet" href="mobile.css" media="(max-width: 767px)">
   <link rel="stylesheet" href="desktop.css" media="(min-width: 768px)">
+  <link rel="stylesheet" href="features.css">
+  <link rel="stylesheet" href="theme.css">
+  <script src="theme.js"></script>
 </head>
 <body>
-  <!-- FELSŐ FEJLÉC ÜDVÖZLÉSSEL -->
   <header>
-    <a href="profile.html" class="user-profile" style="text-decoration: none; color: inherit;">
-      <div class="avatar top-avatar">--</div>
+    <div class="user-profile">
+      <div class="avatar">KT</div>
       <div class="user-info">
         <span class="greeting">Üdv újra,</span>
-        <span class="user-name top-user-name">Felhasználó</span>
+        <span class="user-name">Kovács Tamás</span>
       </div>
-    </a>
+    </div>
     
     <div style="display: flex; gap: 8px;">
       <button class="icon-btn" aria-label="Értesítések">
@@ -63,7 +65,7 @@
           <p>Válassz a meglévő edzéstervek közül vagy készíts egy sajátot</p>
           
           <div class="action-row">
-            <button class="btn-primary">
+            <button class="btn-primary" id="quickStartBtn" type="button">
               <i data-lucide="play"></i> Egyéni edzés indítása
             </button>
             <button class="btn-secondary" id="openNewPlanModalBtn">
@@ -71,6 +73,8 @@
             </button>
           </div>
         </section>
+
+        <section id="groupPlanSection" class="group-plan-section" hidden></section>
 
         <section>
           <div class="section-header">Választható edzéstervek</div>
@@ -173,7 +177,7 @@
     </div>
   </div>
 
-  <!-- Új terv létrehozása Modál -->
+<!-- Új terv létrehozása Modál -->
   <div class="modal-backdrop" id="newPlanModal">
     <div class="modal-panel" style="max-height: 90vh; overflow-y: auto;">
       <div class="modal-head">
@@ -225,6 +229,12 @@
     </div>
   </div>
 
+  <script src="config.js"></script>
   <script src="script.js"></script>
+  <script src="merge.js"></script>
+  <script src="sync.js"></script>
+  <script src="notify.js"></script>
+  <script src="exercise-anim.js"></script>
+  <script src="workout-player.js"></script>
 </body>
 </html>

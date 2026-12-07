@@ -11,6 +11,7 @@
   <link rel="stylesheet" href="common.css">
   <link rel="stylesheet" href="mobile.css" media="(max-width: 767px)">
   <link rel="stylesheet" href="desktop.css" media="(min-width: 768px)">
+  <link rel="stylesheet" href="features.css">
 
   <style>
     
@@ -75,7 +76,7 @@
     .modal-panel.wide { max-width: 560px; max-height: 88vh; overflow-y: auto; }
     .chips { display: flex; gap: 6px; flex-wrap: wrap; margin: 12px 0; }
     .chip { background: var(--bg); border: 1px solid var(--border); color: var(--muted); padding: 6px 12px; border-radius: 99px; font-size: 0.8rem; cursor: pointer; }
-    .chip.active { background: var(--primary); color: #052e16; border-color: var(--primary); font-weight: 600; }
+    .chip.active { background: var(--primary); color: var(--on-primary); border-color: var(--primary); font-weight: 600; }
     .recipe-item { background: var(--bg); border: 1px solid var(--border); border-radius: 12px; padding: 12px; margin-bottom: 10px; }
     .recipe-top { display: flex; gap: 12px; align-items: center; }
     .recipe-details { margin: 8px 0; font-size: 0.8rem; color: var(--muted); }
@@ -86,6 +87,8 @@
     #recipeSearch { width: 100%; background: var(--bg); border: 1px solid var(--border); color: var(--text); padding: 12px; border-radius: 8px; font-size: 0.9rem; outline: none; }
     #recipeSearch:focus { border-color: var(--primary); }
   </style>
+  <link rel="stylesheet" href="theme.css">
+  <script src="theme.js"></script>
 </head>
 <body>
     <header>
@@ -179,6 +182,19 @@
               <div class="macro-val"><span id="totalFat">0 g</span><span class="macro-pct" id="pctFat">0%</span></div>
             </div>
           </div>
+        </section>
+
+        <!-- Napi naplózási streak -->
+        <section class="streak-card is-cold" id="streakCard" aria-label="Naplózási streak">
+          <div class="streak-main">
+            <div class="streak-flame" id="streakFlame" aria-hidden="true">🔥</div>
+            <div class="streak-num"><strong id="streakCount">0</strong><span>napos streak</span></div>
+            <div class="streak-side">Rekord<br><b id="streakBest">0</b> nap</div>
+          </div>
+          <p class="streak-msg" id="streakMsg"></p>
+          <div class="streak-week" id="streakWeek"></div>
+          <div id="streakNext"></div>
+          <div class="streak-badges" id="streakBadges"></div>
         </section>
 
         <!-- Étkezések listája -->
@@ -296,6 +312,10 @@
     </div>
   </div>
 
+  <script src="config.js"></script>
   <script src="script.js"></script>
+  <script src="merge.js"></script>
+  <script src="sync.js"></script>
+  <script src="notify.js"></script>
 </body>
-</html>
+</html>
