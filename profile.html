@@ -219,7 +219,13 @@
           <div class="input-field"><label for="profile-target-weight-input">Céltestsúly (kg)</label><input id="profile-target-weight-input" type="number" min="20" max="300" step="0.1" required></div>
         </div>
         <div class="input-field"><label for="profile-workout-goal-input">Heti edzéscél</label><input id="profile-workout-goal-input" type="number" min="0" max="14" step="1" required></div>
+        <div class="form-two-col">
+          <div class="input-field"><label for="profile-age-input">Életkor (év)</label><input id="profile-age-input" type="number" min="14" max="100" step="1"></div>
+          <div class="input-field"><label for="profile-sex-input">Nem</label><select id="profile-sex-input"><option value="">Válassz…</option><option value="male">Férfi</option><option value="female">Nő</option></select></div>
+        </div>
+        <div class="input-field"><label for="profile-activity-input">Aktivitási szint</label><select id="profile-activity-input"><option value="auto">Automatikus (a heti edzéscélból)</option><option value="sedentary">Ülő életmód, alig mozgás</option><option value="light">Könnyű aktivitás (heti 1–3 edzés)</option><option value="moderate">Mérsékelt aktivitás (heti 3–5 edzés)</option><option value="high">Magas aktivitás (heti 6–7 edzés)</option><option value="athlete">Nagyon magas (napi kétszeri edzés / fizikai munka)</option></select></div>
         <div class="input-field"><label for="profile-calorie-input">Napi kalóriakeret (kcal)</label><input id="profile-calorie-input" type="number" min="500" max="10000" step="50" required></div>
+        <div class="calc-box" id="calcBox" aria-live="polite"></div>
         <div class="modal-actions"><button type="button" class="btn-secondary close-modal" data-close-modal="profileModal">Mégse</button><button type="submit" class="btn-primary">Mentés <i data-lucide="check"></i></button></div>
       </form>
     </div>
@@ -296,7 +302,7 @@
 
       const defaults = {
         name: user.name || 'Felhasználó', email: user.email || '', weight: 78, height: 180,
-        goal: 'Izomtömeg-növelés', targetWeight: 75, workoutGoal: 3, calories: 2100,
+        goal: 'Izomtömeg-növelés', targetWeight: 75, workoutGoal: 3, calories: 2100, age: '', sex: '', activity: 'auto',
         createdAt: new Date().toISOString()
       };
       let profile = { ...defaults, ...(JSON.parse(localStorage.getItem(profileKey)) || {}) };
@@ -439,7 +445,52 @@
         $('profile-target-weight-input').value = profile.targetWeight;
         $('profile-workout-goal-input').value = profile.workoutGoal;
         $('profile-calorie-input').value = profile.calories;
+        $('profile-age-input').value = profile.age || '';
+        $('profile-sex-input').value = profile.sex || '';
+        $('profile-activity-input').value = profile.activity || 'auto';
+        updateCalcBox();
       }
+
+      // ---------- Ajánlott napi kalóriakeret (FitCalc – script.js) ----------
+      function readCalcInputs() {
+        return {
+          weight: $('profile-weight-input').value,
+          height: $('profile-height-input').value,
+          age: $('profile-age-input').value,
+          sex: $('profile-sex-input').value,
+          goal: $('profile-goal-input').value,
+          targetWeight: $('profile-target-weight-input').value,
+          workoutGoal: $('profile-workout-goal-input').value,
+          activity: $('profile-activity-input').value
+        };
+      }
+      function getRecommendation() { return window.FitCalc ? window.FitCalc.compute(readCalcInputs()) : null; }
+      function updateCalcBox() {
+        const box = $('calcBox');
+        if (!box) return;
+        const r = getRecommendation();
+        if (!r) {
+          box.innerHTML = '<div class="calc-hint">Add meg a testsúlyod, magasságod, életkorod és nemed, és megmutatjuk az ajánlott napi kalóriakeretet.</div>';
+          return;
+        }
+        const current = Number($('profile-calorie-input').value);
+        const weekly = Math.abs(r.weeklyKg) >= 0.05
+          ? `Becsült változás: kb. ${r.weeklyKg > 0 ? '+' : '−'}${Math.abs(r.weeklyKg).toFixed(2).replace('.', ',')} kg / hét${r.weeks ? ` · a céltestsúly kb. ${r.weeks} hét alatt érhető el` : ''}`
+          : 'Súlytartó kalória – a testsúlyod nagyjából állandó marad.';
+        box.innerHTML =
+          `<div class="calc-head"><span>Ajánlott napi kalóriakeret</span><strong>${r.kcal.toLocaleString('hu-HU')} kcal</strong></div>` +
+          `<div class="calc-sub">Alapanyagcsere: ${r.bmr.toLocaleString('hu-HU')} kcal · Napi szükséglet: ${r.tdee.toLocaleString('hu-HU')} kcal<br>${r.activityLabel}</div>` +
+          `<div class="calc-macros"><span>Fehérje <b>${r.protein} g</b></span><span>Szénhidrát <b>${r.carbs} g</b></span><span>Zsír <b>${r.fat} g</b></span></div>` +
+          `<div class="calc-sub">${weekly}</div>` +
+          r.notes.map(n => `<div class="calc-note">${n}</div>`).join('') +
+          (current === r.kcal
+            ? '<div class="calc-applied">✓ Ez az érték van beállítva</div>'
+            : '<button type="button" class="btn-secondary calc-apply" id="applyCalcBtn">Ajánlott érték használata</button>');
+        const btn = $('applyCalcBtn');
+        if (btn) btn.addEventListener('click', () => { $('profile-calorie-input').value = r.kcal; updateCalcBox(); });
+      }
+      ['profile-weight-input', 'profile-height-input', 'profile-age-input', 'profile-sex-input', 'profile-goal-input', 'profile-target-weight-input', 'profile-workout-goal-input', 'profile-activity-input', 'profile-calorie-input']
+        .forEach(id => { const el = $(id); el.addEventListener('input', updateCalcBox); el.addEventListener('change', updateCalcBox); });
 
       function fillSettings() {
         $('settingsNotifications').checked = !!settings.notifications;
@@ -480,8 +531,8 @@
           if (oldUsers) oldUsers.email = newEmail;
           localStorage.setItem('users', JSON.stringify(users));
           localStorage.setItem(`profile_${newEmail}`, JSON.stringify({ ...profile, email: newEmail }));
-          [`calories_${oldEmail}`, `calorieTarget_${oldEmail}`, `weightHistory_${oldEmail}`, `workoutHistory_${oldEmail}`, `profileSettings_${oldEmail}`].forEach((oldKey, index) => {
-            const prefixes = ['calories_', 'calorieTarget_', 'weightHistory_', 'workoutHistory_', 'profileSettings_'];
+          [`calories_${oldEmail}`, `calorieTarget_${oldEmail}`, `weightHistory_${oldEmail}`, `workoutHistory_${oldEmail}`, `profileSettings_${oldEmail}`, `macroTargets_${oldEmail}`].forEach((oldKey, index) => {
+            const prefixes = ['calories_', 'calorieTarget_', 'weightHistory_', 'workoutHistory_', 'profileSettings_', 'macroTargets_'];
             const newKey = prefixes[index] + newEmail;
             const value = localStorage.getItem(oldKey);
             if (value !== null) localStorage.setItem(newKey, value);
@@ -498,7 +549,14 @@
         profile.targetWeight = Number($('profile-target-weight-input').value);
         profile.workoutGoal = Number($('profile-workout-goal-input').value);
         profile.calories = Number($('profile-calorie-input').value);
+        profile.age = $('profile-age-input').value ? Number($('profile-age-input').value) : '';
+        profile.sex = $('profile-sex-input').value;
+        profile.activity = $('profile-activity-input').value || 'auto';
         saveProfile();
+        // Makrócélok: csak akkor mentjük, ha a keret megegyezik az ajánlottal (a kalória oldal így "bevitt / cél" értéket mutat)
+        const rec = getRecommendation();
+        if (rec && rec.kcal === profile.calories) localStorage.setItem('macroTargets_' + profile.email, JSON.stringify({ kcal: rec.kcal, protein: rec.protein, carbs: rec.carbs, fat: rec.fat }));
+        else localStorage.removeItem('macroTargets_' + profile.email);
         localStorage.setItem('calorieTarget_' + profile.email, profile.calories);
         localStorage.setItem('currentUser', JSON.stringify({ name: profile.name, email: profile.email }));
         renderProfile(); closeModal('profileModal'); showToast('A profilod sikeresen frissült.');
@@ -543,8 +601,8 @@
         const account = users.find(u => u.email === oldEmail); if (account) account.email = newEmail;
         localStorage.setItem('users', JSON.stringify(users));
         localStorage.setItem(`profile_${newEmail}`, JSON.stringify({ ...profile, email: newEmail }));
-        [`calories_${oldEmail}`, `calorieTarget_${oldEmail}`, `weightHistory_${oldEmail}`, `workoutHistory_${oldEmail}`, `profileSettings_${oldEmail}`].forEach((oldKey, index) => {
-          const prefixes = ['calories_', 'calorieTarget_', 'weightHistory_', 'workoutHistory_', 'profileSettings_'];
+        [`calories_${oldEmail}`, `calorieTarget_${oldEmail}`, `weightHistory_${oldEmail}`, `workoutHistory_${oldEmail}`, `profileSettings_${oldEmail}`, `macroTargets_${oldEmail}`].forEach((oldKey, index) => {
+          const prefixes = ['calories_', 'calorieTarget_', 'weightHistory_', 'workoutHistory_', 'profileSettings_', 'macroTargets_'];
           const newKey = prefixes[index] + newEmail;
           const value = localStorage.getItem(oldKey);
           if (value !== null) localStorage.setItem(newKey, value);
