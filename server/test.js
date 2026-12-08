@@ -24,7 +24,7 @@ const ok = (name) => { passed++; console.log('  ✓ ' + name); };
   try {
     const a = await call('POST', '/api/register', { name: 'Anna Teszt', email: 'Anna@Test.hu', password: 'titok123' });
     assert.equal(a.status, 201); ok('regisztráció');
-    assert.equal((await call('POST', '/api/register', { name: 'X', email: 'anna@test.hu', password: 'abcd' })).status, 409); ok('dupla e-mail tiltva');
+    assert.equal((await call('POST', '/api/register', { name: 'X', email: 'anna@test.hu', password: 'abcd1234' })).status, 409); ok('dupla e-mail tiltva');
     assert.equal((await call('POST', '/api/login', { email: 'anna@test.hu', password: 'rossz' })).status, 401); ok('rossz jelszó 401');
     const la = await call('POST', '/api/login', { email: 'anna@test.hu', password: 'titok123' });
     assert.equal(la.status, 200); const ta = la.body.token; ok('bejelentkezés');

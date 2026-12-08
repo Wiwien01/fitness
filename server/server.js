@@ -249,7 +249,7 @@ route('POST', '/api/register', async (req, res, ctx) => {
   const name = String(b.name || '').trim().slice(0, 80);
   const password = String(b.password || '');
   if (!name || !validEmail(email)) return json(res, 400, { error: 'Érvénytelen név vagy e-mail cím.' });
-  if (password.length < 4) return json(res, 400, { error: 'A jelszó legalább 4 karakter legyen.' });
+  if (password.length < 8) return json(res, 400, { error: 'A jelszó legalább 8 karakter legyen.' });
   if (q.userByEmail.get(email)) return json(res, 409, { error: 'Ezzel az e-mail címmel már regisztráltak!' });
   const salt = crypto.randomBytes(16).toString('hex');
   const r = q.insertUser.run(email, name, salt, hashPassword(password, salt), Date.now());
