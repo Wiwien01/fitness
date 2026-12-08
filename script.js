@@ -434,6 +434,11 @@ document.addEventListener('DOMContentLoaded', () => {
       const email = document.getElementById('reg-email').value.trim().toLowerCase();
       const password = document.getElementById('reg-password').value;
 
+      if (password.length < 8) {
+        alert('A jelszó legalább 8 karakter legyen.');
+        return;
+      }
+
       // Szerveres mód: a fiók az adatbázisba kerül (a jelszó hash-elve, nem marad a böngészőben)
       const sync = window.FitSync;
       if (sync && await sync.available()) {
